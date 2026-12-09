@@ -1,0 +1,17 @@
+@'
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.onnx
+**/models/
+**/calibration/
+*.jpg
+*.jpeg
+*.png
+*.db
+*.sqlite3
+.vscode/
+'@ | Out-File -FilePath ".gitignore" -Encoding utf8
