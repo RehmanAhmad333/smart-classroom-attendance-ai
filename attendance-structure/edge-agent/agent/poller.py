@@ -1,27 +1,40 @@
-import time, httpx, sqlite3, json, cv2
+import time, httpx, sqlite3, json, cv2, os
 import numpy as np
 from datetime import datetime, timezone
 from concurrent.futures import ProcessPoolExecutor
+from dotenv import load_dotenv
+
 from vision.pipeline import process_frame
 from sources.phone import PhoneSource
+from sources.replay import ReplaySource
 
-API_BASE = "http://localhost:8000/api/v1"
-AGENT_KEY = "gala_secret_agent_key_2026"
+# .env file load karein
+load_dotenv()
+
+API_BASE = os.getenv("API_BASE", "http://localhost:8000/api/v1")
+AGENT_KEY = os.getenv("AGENT_KEY", "gala_secret_agent_key_2026")
 HEADERS = {"X-Agent-Key": AGENT_KEY}
 POOL = ProcessPoolExecutor(max_workers=1)
 
-# Yahan apne phone ka IP daalein
-PHONE_URL = "http://172.19.21.28:8080/shot.jpg" 
-camera = PhoneSource(url=PHONE_URL)
+# Dynamic Source Selection based on .env
+SOURCE_TYPE = os.getenv("SOURCE", "phone")
 
-# FIX: Outbox mein (run_id, seq) ka composite key banaya taake lectures mix na hon
+if SOURCE_TYPE == "replay":
+    camera = ReplaySource("replay_frames") 
+    print("RUNNING IN REPLAY MODE - SIMULATING CAMERA")
+else:
+    PHONE_URL = os.getenv("PHONE_URL", "http://172.19.21.28:8080/shot.jpg")
+    camera = PhoneSource(url=PHONE_URL)
+    print("RUNNING IN LIVE PHONE CAMERA MODE")
+
+# Outbox Setup
 conn = sqlite3.connect('outbox.db')
 conn.execute('''CREATE TABLE IF NOT EXISTS outbox 
     (run_id TEXT, seq INTEGER, payload TEXT, PRIMARY KEY (run_id, seq))''')
 conn.commit()
 
 def run_agent():
-    print("--- Edge Agent Started. Waiting for assignment... ---")
+    print("--- Edge Agent Started. Polling... ---")
     current_run_id = None
     next_capture_time = 0
     seq = 1
@@ -58,7 +71,7 @@ def run_agent():
                 seq = 1
                 
             elif current_run_id and time.time() >= next_capture_time:
-                # FIX: Run time khatam hone par /complete call
+                # Check if run time is over
                 if datetime.now(timezone.utc) >= ends_at:
                     print("Run window ended. Sending /complete...")
                     httpx.post(f"{API_BASE}/edge/runs/{current_run_id}/complete", headers=HEADERS, json={
@@ -74,7 +87,7 @@ def run_agent():
                     result = POOL.submit(process_frame, img_bytes, gallery_matrix, gallery_ids, min_confidence, 0.05).result()
                     status, fail_reason = "ok", None
                 else:
-                    # FIX: DEGRADED state (Agar lagataar 2 dafa camera fail ho)
+                    # DEGRADED State Logic
                     if camera.consecutive_failures >= 2:
                         status, fail_reason = "failed", "camera_unreachable"
                         result = {"face_count": 0, "matches": [], "unknown_faces": 0, "low_quality_faces": 0, "other_class_faces": 0, "teacher_faces": 0}

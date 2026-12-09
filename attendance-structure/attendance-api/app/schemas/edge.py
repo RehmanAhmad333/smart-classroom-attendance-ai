@@ -26,3 +26,7 @@ class CompleteRequest(BaseModel):
     ended_at: datetime
     final_seq: int
     median_faces_detected: int
+
+class EnrollRequest(BaseModel):
+    student_id: uuid.UUID
+    vector: List[float]

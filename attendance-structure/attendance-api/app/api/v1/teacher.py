@@ -13,10 +13,12 @@ from app.schemas.lecture import LectureCreateRequest, LectureResponse
 from app.services.lecture_service import start_lecture, stop_lecture
 from app.db.models import CourseOffering, Lecture
 from app.db.models import EdgeAgent, CaptureRun, Snapshot, SnapshotMatch
+from app.db.models import CaptureRun, Snapshot, SnapshotMatch
 
 from app.schemas.attendance import AttendanceEditRequest, LectureAttendanceResponse, AttendanceRowResponse, AttendanceSummaryResponse
 from app.db.models import AttendanceRecord, AttendanceEdit, Student
 from datetime import datetime, timezone
+
 
 router = APIRouter(prefix="/teacher", tags=["Teacher"])
 
@@ -273,3 +275,45 @@ def edit_attendance(lecture_id: uuid.UUID, enrollment_id: uuid.UUID, req: Attend
         "row": _format_row(record, student, user.full_name),
         "summary": _get_summary(records_all)
     }
+
+
+@router.post("/lectures/{lecture_id}/submit", operation_id="teacher_submit_lecture")
+def submit_lecture(lecture_id: uuid.UUID, current_user: User = Depends(require_teacher), db: Session = Depends(get_db)):
+    teacher = get_teacher_profile(current_user, db)
+    lecture = db.query(Lecture).join(CourseOffering).filter(Lecture.id == lecture_id, CourseOffering.teacher_id == teacher.id).first()
+    if not lecture: 
+        raise AppError(code="resource.not_found", message="Lecture not found", status_code=404)
+    
+    if lecture.status == "submitted": 
+        return {"ok": True, "message": "Already submitted"}
+    if lecture.status != "finalized":
+        raise AppError(code="lecture.invalid_state", message="Lecture must be finalized before submitting", status_code=409)
+
+    # 1. Check if all rows are resolved (no NULL status)
+    unresolved_count = db.query(AttendanceRecord).filter(
+        AttendanceRecord.lecture_id == lecture.id, 
+        AttendanceRecord.status.is_(None) # PyLint/SA correct syntax for NULL
+    ).count()
+    
+    if unresolved_count > 0:
+        raise AppError(
+            code="attendance.unresolved", 
+            message=f"{unresolved_count} students still need review before submitting.", 
+            status_code=409
+        )
+
+    # 2. DELETE SNAPSHOT MATCHES (Document Rule: Deleted at Submit)
+    run = db.query(CaptureRun).filter(CaptureRun.lecture_id == lecture.id).first()
+    if run:
+        db.query(SnapshotMatch).filter(
+            SnapshotMatch.snapshot_id.in_(
+                db.query(Snapshot.id).filter(Snapshot.run_id == run.id)
+            )
+        ).delete(synchronize_session=False)
+
+    # 3. Update Status
+    lecture.status = "submitted"
+    lecture.submitted_at = datetime.now(timezone.utc)
+    
+    db.commit()
+    return {"ok": True, "message": "Lecture submitted and biometric evidence cleared."}

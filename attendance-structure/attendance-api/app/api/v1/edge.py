@@ -7,6 +7,9 @@ from app.api.deps import get_current_agent # <--- Authentication wapas import ho
 from app.core.errors import AppError
 from app.schemas.edge import SnapshotBatchRequest, CompleteRequest
 import uuid
+from app.schemas.edge import EnrollRequest
+from app.db.models import FaceEmbedding, Student
+
 
 router = APIRouter(prefix="/edge", tags=["Edge Agent"])
 
@@ -111,3 +114,27 @@ def complete_run(run_id: uuid.UUID, req: CompleteRequest, current_agent: EdgeAge
     run.closed_at = datetime.now(timezone.utc)
     db.commit()
     return {"ok": True}
+
+
+@router.post("/enroll", operation_id="edge_enroll_face")
+def enroll_face(req: EnrollRequest, current_agent: EdgeAgent = Depends(get_current_agent), db: Session = Depends(get_db)):
+    # 1. Check if student exists
+    student = db.query(Student).filter(Student.id == req.student_id).first()
+    if not student:
+        raise AppError(code="resource.not_found", message="Student not found", status_code=404)
+
+    # 2. Save or Update Embedding
+    existing = db.query(FaceEmbedding).filter(FaceEmbedding.student_id == req.student_id).first()
+    if existing:
+        existing.vector = req.vector
+    else:
+        db.add(FaceEmbedding(
+            tenant_id=student.tenant_id, 
+            student_id=student.id,
+            model="sface-r100", 
+            dim=128, 
+            vector=req.vector
+        ))
+    
+    db.commit()
+    return {"ok": True, "message": f"Enrolled {student.roll_no} successfully"}
